@@ -1,0 +1,562 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <title>GradingDesk</title>
+  <link rel="stylesheet" href="/static/styles.css?v={{ asset_version }}">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="app-brand">GradingDesk</span>
+        <span id="current-project-title" class="project-title">課題未選択</span>
+        <span id="demo-badge" class="badge badge-demo hidden">デモ用</span>
+        <button id="btn-switch-project" class="btn btn-sm btn-secondary" type="button">科目・課題一覧</button>
+      </div>
+      <nav id="main-nav" class="main-nav hidden" aria-label="メイン機能">
+        <button class="nav-tab active" data-tab="grading" type="button">採点</button>
+        <button class="nav-tab" data-tab="import" type="button">取り込み・対応付け</button>
+        <button class="nav-tab" data-tab="questions" type="button">設問・模範解答</button>
+        <button class="nav-tab" data-tab="export" type="button">出力</button>
+      </nav>
+      <div class="topbar-right">
+        <button id="btn-storage-info" class="btn btn-sm btn-ghost" type="button" title="保存先フォルダを確認">保存先</button>
+        <span class="version-label">v{{ app_version }}</span>
+      </div>
+    </header>
+
+    <!-- Demo warning strip -->
+    <div id="demo-banner" class="demo-banner hidden">
+      これはデモ用課題です。実答案を取り込んだり採点したりする場合は、新しい通常の課題を作成してください。
+    </div>
+
+    <!-- Toast / Notification area -->
+    <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+    <!-- Landing / Subject & Assignment Selection View -->
+    <main id="view-projects" class="view-panel active">
+      <div class="projects-container">
+        <section class="card">
+          <div class="card-header-row">
+            <h2>科目・課題一覧</h2>
+            <div class="inline-controls">
+              <button id="btn-select-real-projects" class="btn btn-xs btn-secondary" type="button">通常の課題を全選択</button>
+              <button id="btn-clear-project-sel" class="btn btn-xs btn-ghost" type="button">選択解除</button>
+            </div>
+          </div>
+          <p class="muted small">ローカルPC内のみで動作します。保存先: <code id="home-data-dir">読み込み中...</code></p>
+
+          <div id="combined-export-bar" class="combined-export-bar">
+            <div class="combined-export-top">
+              <strong>チェックした課題をまとめて出力</strong>
+              <span id="selected-project-count" class="muted small">0件選択中（各科目の「まとめてXLSX」またはチェックボックスで選択）</span>
+            </div>
+            <div class="combined-export-actions">
+              <button id="btn-combined-xlsx" class="btn btn-primary btn-sm" type="button" disabled>まとめてXLSX（各回合計＋設問別内訳）</button>
+              <button id="btn-combined-csv-sum" class="btn btn-secondary btn-sm" type="button" disabled>まとめてCSV（各回合計）</button>
+              <button id="btn-combined-csv-det" class="btn btn-secondary btn-sm" type="button" disabled>まとめてCSV（設問別内訳）</button>
+            </div>
+            <div id="combined-export-result" class="result-box hidden"></div>
+          </div>
+
+          <div id="project-list" class="project-list">
+            <div class="empty-state">読み込み中...</div>
+          </div>
+        </section>
+
+        <div class="projects-side-col">
+          <section class="card">
+            <h3>新規課題を作成</h3>
+            <form id="form-create-project" class="stack-form">
+              <label>
+                科目名（任意・同じ科目名で自動グループ化）
+                <input id="new-project-subject" type="text" list="subject-suggestions" placeholder="例: 線形代数 / 情報基礎">
+                <datalist id="subject-suggestions"></datalist>
+              </label>
+              <label>
+                課題名（必須）
+                <input id="new-project-name" type="text" required placeholder="例: 第1回小テスト / 期末レポート">
+              </label>
+              <div class="create-points-row">
+                <label class="inline-label">
+                  合計満点
+                  <input id="new-project-total-max" type="text" inputmode="decimal" value="20" style="width:74px;">
+                  点
+                </label>
+                <label class="checkbox-inline small">
+                  <input id="new-project-auto-equal" type="checkbox" checked>
+                  問題数で自動均等配分
+                </label>
+              </div>
+              <label class="checkbox-inline small muted">
+                <input id="new-project-demo" type="checkbox">
+                デモ用として区別する
+              </label>
+              <button class="btn btn-primary" type="submit">課題を作成して開く</button>
+            </form>
+          </section>
+
+          <details class="card subtle-details">
+            <summary>バックアップZIPから復元（管理用）</summary>
+            <div class="details-body">
+              <p class="muted small">既存の課題は上書きされず、新しい課題領域として復元されます。</p>
+              <form id="form-home-restore" class="stack-form">
+                <label>
+                  バックアップZIP
+                  <input id="home-restore-file" type="file" accept=".zip" required>
+                </label>
+                <label>
+                  復元後の課題名（任意）
+                  <input id="home-restore-name" type="text" placeholder="空欄なら「元名称（復元）」">
+                </label>
+                <button class="btn btn-secondary" type="submit">バックアップを検証して復元</button>
+              </form>
+            </div>
+          </details>
+        </div>
+      </div>
+    </main>
+
+    <!-- Grading Workspace View -->
+    <main id="view-grading" class="view-panel grading-view">
+      <!-- Grading Toolbar -->
+      <div class="grading-toolbar">
+        <div class="toolbar-group">
+          <label class="inline-label">
+            設問
+            <select id="filter-question"></select>
+          </label>
+          <label class="inline-label">
+            採点順
+            <select id="sort-mode">
+              <option value="by_question">設問順（同じ設問を学生順）</option>
+              <option value="by_student">学生順（学生ごとに設問順）</option>
+            </select>
+          </label>
+          <label class="inline-label">
+            状態
+            <select id="filter-status">
+              <option value="all">すべて</option>
+              <option value="ungraded">未採点</option>
+              <option value="graded">採点済み</option>
+              <option value="hold">保留</option>
+            </select>
+          </label>
+        </div>
+        <div class="toolbar-group">
+          <span id="grading-progress" class="progress-summary">表示中 0件</span>
+          <button id="btn-unassigned-alert" class="badge badge-warn hidden" type="button" title="取り込み・対応付けタブを開く"></button>
+          <span id="save-indicator" class="save-badge save-idle">待機中</span>
+          <button id="btn-retry-save" class="btn btn-sm btn-danger hidden" type="button">再試行</button>
+        </div>
+      </div>
+
+      <!-- 3-Pane Body -->
+      <div id="grading-split" class="grading-body">
+        <!-- Left Pane: Answer List -->
+        <aside class="pane-left" aria-label="答案一覧">
+          <div id="answer-list" class="answer-list">
+            <div class="empty-state">答案がありません</div>
+          </div>
+        </aside>
+
+        <!-- Center Pane: Image Viewer -->
+        <section class="pane-center" aria-label="答案画像ビューア">
+          <div class="viewer-meta-bar">
+            <div class="viewer-meta-main">
+              <strong id="meta-student">-</strong>
+              <span id="meta-question" class="meta-chip">-</span>
+              <span id="meta-page" class="meta-chip">ページ - / -</span>
+            </div>
+            <div id="meta-filename" class="viewer-meta-file" title="">-</div>
+          </div>
+
+          <div class="viewer-controls">
+            <button id="btn-fit" class="btn btn-sm btn-secondary" type="button">全体表示</button>
+            <button id="btn-actual" class="btn btn-sm btn-secondary" type="button">原寸 (100%)</button>
+            <button id="btn-zoom-out" class="btn btn-sm btn-secondary" type="button" title="縮小">－</button>
+            <span id="zoom-label" class="zoom-label">100%</span>
+            <button id="btn-zoom-in" class="btn btn-sm btn-secondary" type="button" title="拡大">＋</button>
+            <span class="toolbar-sep"></span>
+            <button id="btn-rot-left" class="btn btn-sm btn-secondary" type="button" title="左へ90度回転">↺ 左90°</button>
+            <button id="btn-rot-right" class="btn btn-sm btn-secondary" type="button" title="右へ90度回転">↻ 右90°</button>
+            <span class="toolbar-sep"></span>
+            <button id="btn-prev-page" class="btn btn-sm btn-secondary" type="button" title="前の画像へ（←キー）">◀ 前ページ (←)</button>
+            <button id="btn-next-page" class="btn btn-sm btn-secondary" type="button" title="次の画像へ（→キー）">次ページ (→) ▶</button>
+            <button id="btn-swap-page-prev" class="btn btn-sm btn-ghost" type="button" title="このページを前のページと入れ替え">⇄前へ入替</button>
+            <button id="btn-swap-page-next" class="btn btn-sm btn-ghost" type="button" title="このページを後ろのページと入れ替え">後へ入替⇄</button>
+          </div>
+
+          <div id="viewer-stage" class="viewer-stage" tabindex="0">
+            <div id="viewer-placeholder" class="viewer-placeholder">答案を選択してください</div>
+            <div id="viewer-transform" class="viewer-transform hidden">
+              <img id="viewer-img" alt="答案画像" draggable="false">
+            </div>
+          </div>
+        </section>
+
+        <!-- Resizable Splitter -->
+        <div id="pane-splitter" class="pane-splitter" role="separator" aria-orientation="vertical" title="ドラッグで幅を調整"></div>
+
+        <!-- Right Pane: Rubric + Grading Form -->
+        <aside id="pane-right" class="pane-right" aria-label="模範解答と採点入力">
+          <div class="rubric-box">
+            <div class="rubric-header">
+              <strong id="rubric-q-title">模範解答・採点基準</strong>
+              <div class="inline-controls">
+                <button id="btn-expand-rubric" class="btn btn-xs btn-secondary" type="button">拡大表示</button>
+                <button id="btn-toggle-rubric" class="btn btn-xs btn-ghost" type="button">折りたたむ</button>
+              </div>
+            </div>
+            <div id="rubric-body" class="rubric-body">
+              <div id="rubric-model-wrap" class="rubric-section">
+                <div class="rubric-label rubric-label-main">模範解答</div>
+                <pre id="rubric-model-answer" class="rubric-text rubric-text-main">（未登録）</pre>
+              </div>
+              <div id="rubric-refimgs-wrap" class="rubric-section hidden">
+                <div class="rubric-label rubric-label-main">模範解答・参考画像（クリックで拡大）</div>
+                <div id="rubric-refimgs" class="ref-thumb-list"></div>
+              </div>
+              <div id="rubric-criteria-wrap" class="rubric-section">
+                <div class="rubric-label">採点基準・部分点</div>
+                <pre id="rubric-criteria" class="rubric-text">（未登録）</pre>
+              </div>
+              <div id="rubric-prompt-wrap" class="rubric-section hidden">
+                <div class="rubric-label">問題文</div>
+                <pre id="rubric-prompt" class="rubric-text"></pre>
+              </div>
+              <div id="rubric-refinfo-wrap" class="rubric-section hidden">
+                <div class="rubric-label">参照情報</div>
+                <div id="rubric-refinfo" class="rubric-text-plain"></div>
+              </div>
+            </div>
+          </div>
+
+          <div id="grade-form-panel" class="grade-form-panel">
+            <div class="grade-status-row">
+              <span>判定: <span id="grade-status-badge" class="status-pill status-ungraded">未採点</span></span>
+              <div class="grade-status-right">
+                <label class="checkbox-inline small muted" title="◯・△・×・保留を押したあと自動で次の答案へ移動">
+                  <input id="chk-auto-advance" type="checkbox" checked>
+                  自動で次へ
+                </label>
+                <button id="btn-reset-ungraded" class="btn btn-xs btn-ghost hidden" type="button">解除</button>
+              </div>
+            </div>
+
+            <div class="mark-btn-grid" role="group" aria-label="採点判定">
+              <button id="btn-mark-circle" class="mark-btn mark-circle" data-mark="circle" type="button">
+                <span class="mark-symbol">◯</span>
+                <span id="mark-circle-pts" class="mark-sub">満点</span>
+                <span class="mark-key">1</span>
+              </button>
+              <button id="btn-mark-triangle" class="mark-btn mark-triangle" data-mark="triangle" type="button">
+                <span class="mark-symbol">△</span>
+                <span class="mark-sub">部分点入力</span>
+                <span class="mark-key">2</span>
+              </button>
+              <button id="btn-mark-cross" class="mark-btn mark-cross" data-mark="cross" type="button">
+                <span class="mark-symbol">×</span>
+                <span class="mark-sub">0点</span>
+                <span class="mark-key">3</span>
+              </button>
+              <button id="btn-mark-hold" class="mark-btn mark-hold" type="button">
+                <span class="mark-symbol mark-symbol-text">保留</span>
+                <span class="mark-sub">後で確認</span>
+                <span class="mark-key">0</span>
+              </button>
+            </div>
+
+            <div id="score-input-box" class="score-row score-row-optional">
+              <label for="grade-score" id="grade-score-label" class="score-label-opt">得点</label>
+              <input id="grade-score" class="score-input score-input-opt" type="text" inputmode="decimal" autocomplete="off" placeholder="△時に手動入力">
+              <span id="grade-max-score" class="max-score-label-opt">/ -</span>
+              <button id="btn-confirm-score" class="btn btn-sm btn-warn hidden" type="button">確定</button>
+            </div>
+            <div id="grade-error" class="inline-error hidden"></div>
+
+            <div class="nav-answer-actions">
+              <button id="btn-prev-answer" class="btn btn-sm btn-secondary" type="button">← 前の答案 (4)</button>
+              <button id="btn-next-answer" class="btn btn-sm btn-secondary" type="button">次の答案 (6) →</button>
+            </div>
+
+            <details id="comment-details" class="comment-drawer">
+              <summary id="comment-summary">コメント（必要なときだけ開く）</summary>
+              <div class="comment-drawer-body">
+                <textarea id="grade-comment" rows="2" placeholder="コメントや保留メモを入力..."></textarea>
+                <div id="preset-chips" class="preset-chips"></div>
+              </div>
+            </details>
+
+            <div class="shortcut-legend">
+              <code>1</code>:◯ <code>2</code>:△→<code>Enter</code> <code>3</code>:× <code>0</code>:保留 ｜ <code>4</code>/<code>6</code>: 前後の答案 ｜ <code>←</code>/<code>→</code>: ページめくり
+            </div>
+          </div>
+        </aside>
+      </div>
+    </main>
+
+    <!-- Import & Mapping View -->
+    <main id="view-import" class="view-panel">
+      <div class="page-grid-2">
+        <!-- Left column: Import + Students -->
+        <div class="col-stack">
+          <section class="card">
+            <h2>画像 / PDF / ZIP 取り込み</h2>
+            <p class="muted small">画像（PNG / JPG / JPEG / HEIC / WEBP）・PDF（各ページ自動画像化）・複数ZIP（Boxの二重ZIPは2階層まで自動展開）をまとめて取り込めます。原ファイルは変更しません。</p>
+            <form id="form-import" class="import-form">
+              <div class="import-files-row">
+                <input id="import-files-input" type="file" accept=".png,.jpg,.jpeg,.jfif,.heic,.heif,.webp,.pdf,.zip" multiple required>
+                <button id="btn-do-import" class="btn btn-primary" type="submit">取り込み開始</button>
+              </div>
+              <div class="import-options-row">
+                <label class="inline-label small muted">
+                  PDF除外設定:
+                  <input id="import-pdf-exclude-from" type="number" min="0" max="201" value="15" style="width:62px;">
+                  ページ以上のPDFは除外（0で制限なし）
+                </label>
+              </div>
+            </form>
+            <div id="import-progress" class="import-progress hidden">
+              <div class="progress-bar-indeterminate"></div>
+              <span id="import-progress-text">取り込み・検証中...</span>
+            </div>
+            <div id="import-report" class="import-report hidden"></div>
+          </section>
+
+          <section class="card">
+            <div class="card-header-row">
+              <h2>提出状況・未提出者（科目名簿）</h2>
+              <button id="btn-open-project-roster" class="btn btn-xs btn-secondary" type="button">名簿を登録・編集</button>
+            </div>
+            <div id="submission-status-body" class="submission-status-body">
+              <div class="muted small">読み込み中...</div>
+            </div>
+          </section>
+
+          <section class="card">
+            <h2>学生の登録・並び替え</h2>
+            <form id="form-add-student" class="inline-form">
+              <input id="stu-label" type="text" required placeholder="識別ラベル（必須・例: 学生A）">
+              <input id="stu-number" type="text" placeholder="学籍番号（任意）">
+              <input id="stu-fullname" type="text" placeholder="氏名（任意）">
+              <button class="btn btn-primary btn-sm" type="submit">追加</button>
+            </form>
+            <div id="student-list" class="simple-list"></div>
+          </section>
+        </div>
+
+        <!-- Right column: Manual Assignment & Page Order -->
+        <div class="col-stack">
+          <section class="card">
+            <div class="card-header-row">
+              <h2>画像一覧・手動対応付け</h2>
+              <div class="inline-controls">
+                <select id="img-filter">
+                  <option value="unassigned">未割当のみ</option>
+                  <option value="all">すべて</option>
+                  <option value="assigned">割当済み</option>
+                </select>
+                <button id="btn-select-all-imgs" class="btn btn-xs btn-secondary" type="button">表示中を全選択</button>
+                <button id="btn-clear-img-sel" class="btn btn-xs btn-ghost" type="button">選択解除</button>
+              </div>
+            </div>
+
+            <div class="auto-assign-box">
+              <div>
+                <strong>フォルダ名・ファイル名から自動対応付け</strong>
+                <div class="muted small"><code>01/学籍番号_名前/回答.zip/画像</code>（Box等）や <code>学籍番号_名前.pdf</code>（Moodle / Classroom等）から学生を自動作成し、未割当画像を一括で紐付けます（実行前に一覧プレビューで確認できます）。</div>
+              </div>
+              <button id="btn-auto-assign-preview" class="btn btn-primary btn-sm" type="button">自動割当プレビュー...</button>
+            </div>
+
+            <div class="assign-bar">
+              <select id="assign-student"><option value="">学生を選択...</option></select>
+              <select id="assign-question"><option value="">設問を選択...</option></select>
+              <button id="btn-assign-selected" class="btn btn-primary btn-sm" type="button">選択画像を割り当て</button>
+              <button id="btn-unassign-selected" class="btn btn-secondary btn-sm" type="button">割当解除</button>
+              <button id="btn-delete-selected-imgs" class="btn btn-danger btn-sm" type="button">選択画像を削除</button>
+              <span id="selected-img-count" class="muted small">0枚選択中</span>
+            </div>
+            <p class="muted small">※ 表示順は選択しやすい自然順候補です。ページ順は下の「答案ごとのページ順」で手動確定してください。</p>
+
+            <div id="image-grid" class="image-grid"></div>
+          </section>
+
+          <section class="card">
+            <div class="card-header-row">
+              <h2>答案ごとのページ順（手動設定）</h2>
+              <span id="answer-pages-count" class="muted small"></span>
+            </div>
+            <p class="muted small">同じ学生×同じ設問に割り当てた複数画像は1つの答案として表示されます。学生や設問で絞り込んでページ順変更・画像削除ができます。</p>
+            <div class="pages-filter-bar">
+              <select id="pages-filter-student"><option value="">すべての学生</option></select>
+              <select id="pages-filter-question"><option value="">すべての設問</option></select>
+              <input id="pages-filter-query" type="text" placeholder="学籍番号・氏名で検索...">
+              <button id="btn-pages-filter-clear" class="btn btn-xs btn-ghost hidden" type="button">絞り込み解除</button>
+            </div>
+            <div id="answer-pages-list" class="answer-pages-list"></div>
+          </section>
+        </div>
+      </div>
+    </main>
+
+    <!-- Questions & Rubrics View -->
+    <main id="view-questions" class="view-panel">
+      <div class="page-grid-questions">
+        <section class="card">
+          <div class="points-policy-box">
+            <h3>この回の配点設定</h3>
+            <form id="form-project-points" class="stack-form">
+              <div class="inline-form" style="margin-bottom:0; align-items:center;">
+                <label class="inline-label">
+                  合計満点
+                  <input id="proj-total-max" type="text" inputmode="decimal" style="width:72px;" value="20">
+                  点
+                </label>
+                <button class="btn btn-secondary btn-xs" type="submit">適用</button>
+              </div>
+              <label class="checkbox-inline small">
+                <input id="proj-auto-equal" type="checkbox" checked>
+                問題数で自動均等配分（合計 ÷ 問題数）
+              </label>
+            </form>
+            <div id="points-policy-summary" class="muted small" style="margin-top:6px;"></div>
+
+            <form id="form-bulk-questions" class="inline-form" style="margin-top:10px; margin-bottom:0; align-items:center;">
+              <label class="inline-label">
+                問題数を指定して一括追加
+                <input id="bulk-q-count" type="number" min="1" max="50" value="4" style="width:62px;">
+                問
+              </label>
+              <button class="btn btn-primary btn-xs" type="submit">まとめて作成</button>
+            </form>
+          </div>
+
+          <hr class="divider">
+          <div class="card-header-row">
+            <h2>設問一覧</h2>
+            <button id="btn-new-question" class="btn btn-secondary btn-sm" type="button">+ 1問追加</button>
+          </div>
+          <div id="question-list" class="simple-list"></div>
+
+          <hr class="divider">
+          <h3>定型コメント設定</h3>
+          <p class="muted small">この課題ごとに追加・編集できます。</p>
+          <form id="form-add-preset" class="inline-form">
+            <input id="preset-new-text" type="text" required placeholder="定型コメントを追加...">
+            <button class="btn btn-secondary btn-sm" type="submit">追加</button>
+          </form>
+          <div id="preset-manage-list" class="simple-list"></div>
+        </section>
+
+        <section class="card">
+          <h2 id="q-editor-heading">設問の作成・編集</h2>
+          <form id="form-question" class="stack-form">
+            <input id="q-id" type="hidden">
+            <div class="form-row-2">
+              <label>
+                設問名（必須）
+                <input id="q-name" type="text" required placeholder="例: 問1">
+              </label>
+              <label>
+                <span id="q-max-score-caption">満点（自動均等配分ON時は自動計算）</span>
+                <input id="q-max-score" type="text" inputmode="decimal" placeholder="自動計算">
+              </label>
+            </div>
+            <label>
+              問題文（任意）
+              <textarea id="q-prompt" rows="3" placeholder="問題文の抜粋など"></textarea>
+            </label>
+            <label>
+              模範解答（複数行・貼り付け可）
+              <textarea id="q-model-answer" rows="5" placeholder="模範解答を入力..."></textarea>
+            </label>
+            <label>
+              採点基準・部分点（複数行）
+              <textarea id="q-rubric" rows="5" placeholder="部分点の観点や配点基準を入力..."></textarea>
+            </label>
+            <label>
+              参照情報（任意・元のPDF名やページ番号など、自動取得しません）
+              <input id="q-ref-info" type="text" placeholder="例: 解答解説.pdf p.3">
+            </label>
+            <div id="q-form-error" class="inline-error hidden"></div>
+            <div class="form-actions">
+              <button class="btn btn-primary" type="submit">設問を保存</button>
+              <button id="btn-q-cancel" class="btn btn-ghost" type="button">新規入力に切替</button>
+            </div>
+          </form>
+
+          <div id="q-ref-images-section" class="ref-upload-section hidden">
+            <hr class="divider">
+            <h3>参考画像（PNG / JPG / HEIC / WEBP・図や数式の補完用）</h3>
+            <form id="form-ref-image" class="inline-form">
+              <input id="ref-image-input" type="file" accept=".png,.jpg,.jpeg,.heic,.heif,.webp" multiple required>
+              <button class="btn btn-secondary btn-sm" type="submit">参考画像を追加</button>
+            </form>
+            <div id="q-ref-image-list" class="ref-manage-grid"></div>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <!-- Export & Backup View -->
+    <main id="view-export" class="view-panel">
+      <div class="export-single-col">
+        <section class="card">
+          <h2>採点結果の出力（CSV / XLSX）</h2>
+          <p class="muted small">1答案1行の縦持ち形式で、判定（◯・△・×）・任意の得点・状態・コメントを全件出力します。既存ファイルは上書きせず別名で保存します。</p>
+          <div id="export-summary-box" class="summary-grid"></div>
+          <div id="export-warnings" class="warning-box hidden"></div>
+          <div class="export-buttons">
+            <button id="btn-export-csv" class="btn btn-primary" type="button">CSV出力（UTF-8 BOM付）</button>
+            <button id="btn-export-xlsx" class="btn btn-primary" type="button">XLSX出力（Excel形式）</button>
+          </div>
+          <div id="export-result" class="result-box hidden"></div>
+        </section>
+
+        <details id="backup-details" class="card subtle-details">
+          <summary>高度な管理（バックアップ作成・復元）</summary>
+          <div class="details-body">
+            <p class="muted small">SQLiteのオンラインバックアップAPIで整合したDBと原画像・参考画像を1つのZIPにまとめます（既存バックアップ自身は含めません）。</p>
+            <div class="export-buttons">
+              <button id="btn-create-backup" class="btn btn-secondary" type="button">バックアップZIPを作成</button>
+            </div>
+            <div id="backup-result" class="result-box hidden"></div>
+
+            <h3>作成済みバックアップ一覧</h3>
+            <div id="backup-list" class="simple-list"></div>
+
+            <hr class="divider">
+            <h3>バックアップZIPから別課題へ復元</h3>
+            <p class="muted small">既存の採点課題を上書きせず、新しい課題領域へ復元します。</p>
+            <form id="form-tab-restore" class="stack-form">
+              <input id="tab-restore-file" type="file" accept=".zip" required>
+              <input id="tab-restore-name" type="text" placeholder="復元後の課題名（任意）">
+              <button class="btn btn-secondary" type="submit">検証して新規課題へ復元</button>
+            </form>
+          </div>
+        </details>
+      </div>
+    </main>
+  </div>
+
+  <!-- Generic Modal -->
+  <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 id="modal-title">確認</h3>
+        <button id="modal-close" class="btn btn-xs btn-ghost" type="button">✕</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+      <div id="modal-footer" class="modal-footer"></div>
+    </div>
+  </div>
+
+  <script src="/static/app.js?v={{ asset_version }}"></script>
+</body>
+</html>

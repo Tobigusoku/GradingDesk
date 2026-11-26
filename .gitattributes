@@ -1,0 +1,10 @@
+# Enforce OS-appropriate line endings across Windows & macOS clones
+*.bat     text eol=crlf
+*.cmd     text eol=crlf
+*.command text eol=lf
+*.sh      text eol=lf
+*.py      text eol=lf
+*.html    text eol=lf
+*.css     text eol=lf
+*.js      text eol=lf
+*.md      text eol=lf

@@ -1,0 +1,20 @@
+# Local grading data, backups, exports, and real student assets (NEVER commit!)
+data/
+dummy_inputs/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+
+# Virtual environment & Python caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# OS / Editor artifacts
+.DS_Store
+Thumbs.db
+*.tmp
