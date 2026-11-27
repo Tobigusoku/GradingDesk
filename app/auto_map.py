@@ -30,6 +30,26 @@ _ID_DIRECT_JP_RE = re.compile(r"^([A-Za-z0-9]{4,20})([^\x00-\x7F].*)$")
 _PURE_ID_RE = re.compile(r"^[A-Za-z0-9]{4,20}$")
 # Strong student ID folder heuristic: e.g. "24FI070", "B2401", "000101" (avoids matching "01", "2026", "回答")
 _STRONG_STUDENT_ID_RE = re.compile(r"^(?=.*\d)(?:(?=.*[A-Za-z])[A-Za-z0-9]{4,20}|\d{5,20})$")
+# Camera / scanner / OS auto-generated ID-like prefixes (never treated as student IDs unless in roster)
+_NON_STUDENT_ID_PREFIX_RE = re.compile(
+    r"^(?:IMG|DSC[NF]?|PXL|MVIMG|VID|MOV|SCAN|PHOTO|IMAGE|PIC|PAGE|DOC|FILE|SCREENSHOT|CAMSCANNER|ADOBESCAN)\d+$",
+    re.IGNORECASE,
+)
+# Pure timestamp / camera / date-time filename or folder patterns (e.g. "20261004_224059", "2026-10-04_22-40-59")
+_TIMESTAMP_LIKE_SEG_RE = re.compile(
+    r"^(?:"
+    r"(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])[_\-\sT\.]+[\d_\-\.]+(?:[_\-\s]+(?:hdr|pro|raw|mp|cover|orig(?:inal)?|edited|copy|burst\d*|\(\d+\)))*"
+    r"|(?:19|20)\d{2}[_\-\.](?:0[1-9]|1[0-2])[_\-\.](?:0[1-9]|[12]\d|3[01])(?:[_\-\sT\.]+[\d_\-\.]+(?:[_\-\s]+(?:hdr|pro|raw|mp|cover|orig(?:inal)?|edited|copy|burst\d*|\(\d+\)))*)?"
+    r"|(?:IMG|DSC[NF]?|PXL|MVIMG|VID|MOV|SCAN|PHOTO|IMAGE|PIC|S_|LINE_ALBUM|Screenshot|CamScanner|AdobeScan|WIN)[_\-\s]+\d[\d_\-\s\.A-Za-z\(\)]*"
+    r"|\d{4,}[_\-\s]+\d[\d_\-\s\.]*(?:\s*\(\d+\))?"
+    r")$",
+    re.IGNORECASE,
+)
+# Non-name technical / page / camera suffixes (when ASCII-only)
+_NON_NAME_SUFFIX_RE = re.compile(
+    r"^(?:p\d+|page[_\-\s]?\d+|v\d+|ver\d+|hdr|pro|raw|mp|cover|orig(?:inal)?|edited|copy|burst\d*|img\d*|dsc[nf]?\d*|pxl\d*)$",
+    re.IGNORECASE,
+)
 _FW_ALNUM_TRANS = str.maketrans(
     "０１２３４５６７８９ＡＢＣＤＥＦＧＨＩＪＫＬＭＮＯＰＱＲＳＴＵＶＷＸＹＺａｂｃｄｅｆｇｈｉｊｋｌｍｎｏｐｑｒｓｔｕｖｗｘｙｚ",
     "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
@@ -40,6 +60,24 @@ def _normalize_id_token(text: str) -> str:
     return unicodedata.normalize("NFC", text or "").translate(_FW_ALNUM_TRANS).strip()
 
 
+def _is_valid_yyyymmdd(token: str) -> bool:
+    if len(token) != 8 or not token.isdigit():
+        return False
+    year = int(token[:4])
+    month = int(token[4:6])
+    day = int(token[6:8])
+    return 1990 <= year <= 2099 and 1 <= month <= 12 and 1 <= day <= 31
+
+
+def _is_timestamp_or_camera_seg(seg: str) -> bool:
+    norm = _normalize_id_token(seg)
+    if not norm:
+        return False
+    if len(norm) >= 12 and norm.isdigit() and _is_valid_yyyymmdd(norm[:8]):
+        return True
+    return bool(_TIMESTAMP_LIKE_SEG_RE.match(norm))
+
+
 def _is_strong_student_id(
     seg: str, roster_by_num: dict[str, dict] | None = None
 ) -> bool:
@@ -48,17 +86,49 @@ def _is_strong_student_id(
         return False
     if roster_by_num and norm.lower() in roster_by_num:
         return True
-    return bool(_STRONG_STUDENT_ID_RE.match(norm))
+    if not _STRONG_STUDENT_ID_RE.match(norm):
+        return False
+    if _NON_STUDENT_ID_PREFIX_RE.match(norm):
+        return False
+    if len(norm) >= 12 and norm.isdigit() and _is_valid_yyyymmdd(norm[:8]):
+        return False
+    return True
 
 
-def _match_id_and_name(seg: str) -> tuple[str, str] | None:
+def _is_plausible_student_name(raw_name: str) -> bool:
+    """Return True if raw_name looks like a real student name rather than a timestamp/number/camera tag."""
+    norm = _normalize_id_token(raw_name)
+    core = _TRAILING_PAGE_RE.sub("", norm).strip()
+    if not core:
+        return False
+    # Reject numeric / timestamp-like tails (e.g. "224059", "224059_HDR", "10-04_22-40-59", "1")
+    if core[0].isdigit():
+        return False
+    # Must contain at least one Unicode letter (Kanji, Kana, Latin, etc.)
+    if not any(unicodedata.category(ch).startswith("L") for ch in core):
+        return False
+    # Reject pure camera / page / technical ASCII tags
+    if _NON_NAME_SUFFIX_RE.match(core):
+        return False
+    return True
+
+
+def _match_id_and_name(
+    seg: str, roster_by_num: dict[str, dict] | None = None
+) -> tuple[str, str] | None:
     norm = _normalize_id_token(seg)
+    if _is_timestamp_or_camera_seg(norm):
+        return None
     for pattern in (_ID_NAME_RE, _ID_DIRECT_JP_RE):
         m = pattern.match(norm)
         if m:
             s_num = m.group(1).strip()
             s_name = m.group(2).strip()
-            if s_name:
+            if (
+                s_name
+                and _is_strong_student_id(s_num, roster_by_num)
+                and _is_plausible_student_name(s_name)
+            ):
                 return s_num, s_name
     return None
 
@@ -76,7 +146,7 @@ def _parse_student_from_filename(
     stem = filename.rsplit(".", 1)[0].strip() if "." in filename else filename.strip()
     if not stem:
         return None
-    matched = _match_id_and_name(stem)
+    matched = _match_id_and_name(stem, roster_by_num=roster_by_num)
     if matched:
         s_num, raw_name = matched
         clean_name = _TRAILING_PAGE_RE.sub("", raw_name).strip() or raw_name
@@ -130,7 +200,7 @@ def parse_student_from_relpath(
 
     # 1. Highest priority: folder matching "<student_number>_<name>" or "<student_number><JapaneseName>"
     for seg in reversed(pre_zip_dirs):
-        matched = _match_id_and_name(seg)
+        matched = _match_id_and_name(seg, roster_by_num=roster_by_num)
         if matched:
             s_num, s_name = matched
             return seg, s_num, s_name
@@ -148,7 +218,7 @@ def parse_student_from_relpath(
 
     # 3. Inner ZIP filename itself matching "<student_number>_<name>.zip" or exact roster ID
     if first_zip_stem:
-        matched = _match_id_and_name(first_zip_stem)
+        matched = _match_id_and_name(first_zip_stem, roster_by_num=roster_by_num)
         if matched:
             s_num, s_name = matched
             return first_zip_stem, s_num, s_name
@@ -164,7 +234,7 @@ def parse_student_from_relpath(
     # 4. Pure student-ID folder above an inner ZIP or image (e.g. "24FI070/回答.zip/photo.jpg" -> "24FI070" beats "回答.zip"!)
     for seg in reversed(pre_zip_dirs):
         norm_seg = _normalize_id_token(seg)
-        if _STRONG_STUDENT_ID_RE.match(norm_seg):
+        if _is_strong_student_id(norm_seg, roster_by_num):
             return norm_seg, norm_seg, ""
 
     # 5. Filename itself matching "<student_number>_<name>.ext" or exact roster ID (e.g. "01/24FI070.pdf")
@@ -175,21 +245,27 @@ def parse_student_from_relpath(
     # 6. Box-style "01/<student_folder>/..." (>= 2 folder levels before zip/image)
     if len(pre_zip_dirs) >= 2:
         seg = pre_zip_dirs[-1]
+        if _is_timestamp_or_camera_seg(seg):
+            return None
         norm_seg = _normalize_id_token(seg)
-        s_num = norm_seg if _PURE_ID_RE.match(norm_seg) else ""
+        s_num = norm_seg if _PURE_ID_RE.match(norm_seg) and _is_strong_student_id(norm_seg, roster_by_num) else ""
         return seg, s_num, ""
 
     # 7. Inner ZIP inside a single non-ID root folder (e.g. "01/山田太郎.zip/img.png")
     if first_zip_stem:
+        if _is_timestamp_or_camera_seg(first_zip_stem):
+            return None
         norm_stem = _normalize_id_token(first_zip_stem)
-        s_num = norm_stem if _PURE_ID_RE.match(norm_stem) else ""
+        s_num = norm_stem if _PURE_ID_RE.match(norm_stem) and _is_strong_student_id(norm_stem, roster_by_num) else ""
         return first_zip_stem, s_num, ""
 
     # 8. Single folder above file (e.g. "山田太郎/img.png"): defer common-root check to batch level
     if len(pre_zip_dirs) == 1:
         seg = pre_zip_dirs[0]
+        if _is_timestamp_or_camera_seg(seg):
+            return None
         norm_seg = _normalize_id_token(seg)
-        s_num = norm_seg if _PURE_ID_RE.match(norm_seg) else ""
+        s_num = norm_seg if _PURE_ID_RE.match(norm_seg) and _is_strong_student_id(norm_seg, roster_by_num) else ""
         return seg, s_num, ""
 
     return None
@@ -243,18 +319,23 @@ def build_auto_assignment_preview(
         elif seg_count == 2 and parsed is not None:
             single_folder_labels.add(parsed[0])
 
-    # Avoid misclassifying loose files inside the root folder "01/foo.png" as a student named "01"
+    # Avoid misclassifying loose files inside a container root folder (like "01/foo.png" or "submissions/20261004_224059.jpg")
+    # as a student named "01" or "submissions"
     root_folders_to_skip: set[str] = set()
-    for r, _ in parsed_entries:
+    for r, parsed in parsed_entries:
         base_rel = (r["original_relpath"] or "").split("#", 1)[0].replace("\\", "/")
         parts = [p.strip() for p in base_rel.split("/") if p.strip()]
         if len(parts) >= 3:
-            if not _match_id_and_name(parts[0]) and not _is_strong_student_id(parts[0], roster_by_num):
+            if not _match_id_and_name(parts[0], roster_by_num) and not _is_strong_student_id(parts[0], roster_by_num):
+                root_folders_to_skip.add(parts[0])
+        elif len(parts) == 2 and parsed is not None and parsed[0] != parts[0]:
+            # Another file under parts[0] matched via its filename -> parts[0] is a container folder, not a student
+            if not _match_id_and_name(parts[0], roster_by_num) and not _is_strong_student_id(parts[0], roster_by_num):
                 root_folders_to_skip.add(parts[0])
     if not multi_folder_seen and len(single_folder_labels) == 1 and len(unassigned_rows) > 1:
         # All images sit directly in one single folder with no student subfolders (unless ID+Name or strong ID)
         sole = next(iter(single_folder_labels))
-        if not _match_id_and_name(sole) and not _is_strong_student_id(sole, roster_by_num):
+        if not _match_id_and_name(sole, roster_by_num) and not _is_strong_student_id(sole, roster_by_num):
             root_folders_to_skip.add(sole)
 
     grouped: dict[str, dict] = {}
@@ -263,7 +344,7 @@ def build_auto_assignment_preview(
     for r, parsed in parsed_entries:
         if parsed is None or (
             parsed[0] in root_folders_to_skip
-            and not _match_id_and_name(parsed[0])
+            and not _match_id_and_name(parsed[0], roster_by_num)
             and not _is_strong_student_id(parsed[1], roster_by_num)
         ):
             unmatched.append(

@@ -1852,3 +1852,78 @@ def test_roster_webclass_and_reversed_column_auto_detection(app_ctx):
         ("24FI070", "山田 太郎"),
         ("24FI099", "追加学生"),
     ]
+
+
+def test_timestamp_and_camera_filenames_rejected_from_auto_mapping(app_ctx):
+    """Camera/timestamp filenames like 20261004_224059.jpg must stay unmatched while real student files still match."""
+    from PIL import Image
+
+    _, client, headers, _ = app_ctx
+    _put_json(
+        client,
+        headers,
+        "/api/rosters",
+        {"subject_name": "線形代数", "text": "24FI070\t山田太郎\n20240105\t田中花子\n"},
+    )
+    pid = _post_json(
+        client, headers, "/api/projects", {"subject_name": "線形代数", "name": "日時誤検出対策"}
+    ).get_json()["project"]["id"]
+
+    def _jpg(color: tuple[int, int, int]) -> bytes:
+        buf = io.BytesIO()
+        Image.new("RGB", (160, 120), color).save(buf, format="JPEG")
+        return buf.getvalue()
+
+    flat_zip = io.BytesIO()
+    with zipfile.ZipFile(flat_zip, "w") as zf:
+        # Legitimate student files (including 8-digit numeric student ID + name, and ID_1 roster file)
+        zf.writestr("submissions/20240105_田中花子.jpg", _jpg((250, 240, 240)))
+        zf.writestr("submissions/24FI070_1.jpg", _jpg((240, 250, 240)))
+        # Camera/timestamp files directly under container folder -> must NOT create fake students!
+        zf.writestr("submissions/20261004_224059.jpg", _jpg((240, 240, 250)))
+        zf.writestr("submissions/20261004_224059_HDR.jpg", _jpg((245, 245, 230)))
+        zf.writestr("submissions/2026-10-04_22-40-59.jpg", _jpg((230, 245, 245)))
+        zf.writestr("submissions/Screenshot_20261004_224059.jpg", _jpg((245, 230, 245)))
+        zf.writestr("submissions/DSCN0001_01.jpg", _jpg((235, 235, 235)))
+    flat_zip.seek(0)
+
+    box_zip = io.BytesIO()
+    with zipfile.ZipFile(box_zip, "w") as zf:
+        # Timestamp photo INSIDE a valid student folder must STILL map to that student!
+        zf.writestr("01/24FI070_山田太郎/20261004_224059.jpg", _jpg((220, 235, 250)))
+        # Stray timestamp photo inside root folder "01/" -> unmatched
+        zf.writestr("01/20261004_224059.jpg", _jpg((250, 220, 220)))
+    box_zip.seek(0)
+
+    r_imp = client.post(
+        f"/api/projects/{pid}/import",
+        data={
+            "files": [
+                (io.BytesIO(_jpg((210, 220, 230))), "20261004_224059.jpg"),
+                (flat_zip, "flat.zip"),
+                (box_zip, "box.zip"),
+            ]
+        },
+        headers=headers,
+        content_type="multipart/form-data",
+    )
+    assert r_imp.status_code == 200
+    assert r_imp.get_json()["report"]["imported_count"] == 10
+
+    pv = client.get(f"/api/projects/{pid}/assignments/auto-preview").get_json()["preview"]
+    assert pv["group_count"] == 2
+    assert [(g["student_number"], g["full_name"], g["image_count"]) for g in pv["groups"]] == [
+        ("24FI070", "山田太郎", 2),   # 24FI070_1.jpg (roster) + 01/24FI070_山田太郎/20261004_224059.jpg
+        ("20240105", "田中花子", 1),  # numeric 8-digit student ID + real name still works!
+    ]
+    assert pv["unmatched_count"] == 7
+    unmatched_names = sorted(u["original_filename"] for u in pv["unmatched"])
+    assert unmatched_names == [
+        "2026-10-04_22-40-59.jpg",
+        "20261004_224059.jpg",
+        "20261004_224059.jpg",
+        "20261004_224059.jpg",
+        "20261004_224059_HDR.jpg",
+        "DSCN0001_01.jpg",
+        "Screenshot_20261004_224059.jpg",
+    ]
